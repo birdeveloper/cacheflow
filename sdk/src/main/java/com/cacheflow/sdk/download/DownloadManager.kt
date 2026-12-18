@@ -71,7 +71,7 @@ class DownloadManager(private val context: Context, private val client: OkHttpCl
 
                 val inputStream = response.body?.byteStream()
                 val totalBytes = response.body?.contentLength() ?: -1
-                var downloadedBytes = 0
+                var downloadedBytes = 0L
 
                 val file = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), fileName)
                 val outputStream = FileOutputStream(file)
