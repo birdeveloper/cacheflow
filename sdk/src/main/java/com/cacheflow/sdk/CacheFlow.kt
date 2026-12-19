@@ -127,6 +127,14 @@ object CacheFlow {
                         parseResponse(cachedResponse.response, config.responseType) as T
                     emit(Result.Success(parsedResponse))
                     listener?.onSuccess(parsedResponse)
+                } else if (!response.isSuccessful) {
+                    val error = handleApiError(
+                        response.errorBody(), config.errorType, "HTTP ${response.code()}"
+                    )
+                    val errorMessage = error.message ?: "HTTP ${response.code()}"
+                    Log.e(TAG, "Request failed for URL: $url, $errorMessage")
+                    emit(Result.Failure(errorMessage, error))
+                    listener?.onFailure(errorMessage)
                 } else {
                     Log.d(TAG, "Saving new response to cache for URL: $url")
                     val responseString = Gson().toJson(response.body())
