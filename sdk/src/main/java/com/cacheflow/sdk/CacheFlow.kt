@@ -70,6 +70,21 @@ object CacheFlow {
         listener?.onLoading()
 
         try {
+            // Check the cache before the network so offline mode works without a connection
+            val cachedResponse = if (config.isOfflineModeEnabled) {
+                cacheDatabase.cacheDao().getCacheByUrl(url)
+            } else null
+            if (cachedResponse != null &&
+                CacheManager(cacheDatabase).isCacheValid(cachedResponse.timestamp, config.cacheDuration)
+            ) {
+                Log.d(TAG, "Returning cached response for URL: $url")
+                val parsedResponse: T =
+                    parseResponse(cachedResponse.response, config.responseType) as T
+                emit(Result.Success(parsedResponse))
+                listener?.onSuccess(parsedResponse)
+                return@flow
+            }
+
             Log.d(TAG, "Performing request for URL: $url")
             val response = apiCall.invoke()
             val contentType = response.headers()["Content-Type"]
@@ -116,18 +131,8 @@ object CacheFlow {
                     listener?.onFailure(errorMessage)
                 }
             } else {
-                // Handle normal response with optional caching
-                val cachedResponse = cacheDatabase.cacheDao().getCacheByUrl(url)
-                if (cachedResponse != null && config.isOfflineModeEnabled && CacheManager(
-                        cacheDatabase
-                    ).isCacheValid(cachedResponse.timestamp, config.cacheDuration)
-                ) {
-                    Log.d(TAG, "Returning cached response for URL: $url")
-                    val parsedResponse: T =
-                        parseResponse(cachedResponse.response, config.responseType) as T
-                    emit(Result.Success(parsedResponse))
-                    listener?.onSuccess(parsedResponse)
-                } else if (!response.isSuccessful) {
+                // Handle normal response and save it to the cache
+                if (!response.isSuccessful) {
                     val error = handleApiError(
                         response.errorBody(), config.errorType, "HTTP ${response.code()}"
                     )
