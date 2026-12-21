@@ -1,11 +1,10 @@
 package com.cacheflow.sdk
 
 import com.cacheflow.sdk.download.DownloadManager
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.callbackFlow
 import java.io.File
 
 /**
@@ -30,31 +29,27 @@ class FileDownloadService(
         url: String,
         fileName: String,
         listener: ResultListener<File>? = null
-    ): Flow<Result<File>> = flow {
-        val scope = CoroutineScope(Dispatchers.IO)
+    ): Flow<Result<File>> = callbackFlow {
         downloadManager.downloadFile(url, fileName, object : DownloadManager.DownloadListener {
 
             override fun onProgressUpdate(percentage: Int) {
-                scope.launch {
-                    emit(Result.Loading) // Emit loading state when the download starts
-                    listener?.onLoading()
-                }
+                trySend(Result.Loading) // Emit loading state while the download is running
+                listener?.onLoading()
             }
 
             override fun onDownloadComplete(file: File) {
-                scope.launch {
-                    emit(Result.Success(file)) // Emit success state when the download completes
-                    listener?.onSuccess(file)
-                }
+                trySendBlocking(Result.Success(file)) // Emit success state when the download completes
+                listener?.onSuccess(file)
+                close()
             }
 
             override fun onDownloadFailed(exception: Exception) {
-                scope.launch {
-                    val failureMessage = exception.message ?: "Download failed"
-                    emit(Result.Failure(failureMessage)) // Emit failure state if the download fails
-                    listener?.onFailure(failureMessage)
-                }
+                val failureMessage = exception.message ?: "Download failed"
+                trySendBlocking(Result.Failure(failureMessage)) // Emit failure state if the download fails
+                listener?.onFailure(failureMessage)
+                close()
             }
         })
+        awaitClose()
     }
 }
