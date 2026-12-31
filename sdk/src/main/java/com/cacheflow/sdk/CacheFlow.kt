@@ -9,7 +9,9 @@ import com.cacheflow.sdk.download.DownloadManager
 import com.cacheflow.sdk.network.NetworkClient
 import com.google.gson.Gson
 import com.google.gson.JsonSyntaxException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import okhttp3.ResponseBody
 import org.json.JSONObject
@@ -69,92 +71,93 @@ object CacheFlow {
         emit(Result.Loading)
         listener?.onLoading()
 
-        try {
-            // Check the cache before the network so offline mode works without a connection
-            val cachedResponse = if (config.isOfflineModeEnabled) {
-                cacheDatabase.cacheDao().getCacheByUrl(url)
-            } else null
-            if (cachedResponse != null &&
-                CacheManager(cacheDatabase).isCacheValid(cachedResponse.timestamp, config.cacheDuration)
-            ) {
-                Log.d(TAG, "Returning cached response for URL: $url")
-                val parsedResponse: T =
-                    parseResponse(cachedResponse.response, config.responseType) as T
-                emit(Result.Success(parsedResponse))
-                listener?.onSuccess(parsedResponse)
-                return@flow
-            }
+        // Check the cache before the network so offline mode works without a connection
+        val cachedResponse = if (config.isOfflineModeEnabled) {
+            cacheDatabase.cacheDao().getCacheByUrl(url)
+        } else null
+        if (cachedResponse != null &&
+            CacheManager(cacheDatabase).isCacheValid(cachedResponse.timestamp, config.cacheDuration)
+        ) {
+            Log.d(TAG, "Returning cached response for URL: $url")
+            val parsedResponse: T =
+                parseResponse(cachedResponse.response, config.responseType) as T
+            emit(Result.Success(parsedResponse))
+            listener?.onSuccess(parsedResponse)
+            return@flow
+        }
 
-            Log.d(TAG, "Performing request for URL: $url")
-            val response = apiCall.invoke()
-            val contentType = response.headers()["Content-Type"]
+        Log.d(TAG, "Performing request for URL: $url")
+        val response = apiCall.invoke()
+        val contentType = response.headers()["Content-Type"]
 
-            if (contentType != null && isDownloadableContent(contentType)) {
-                Log.d(TAG, "Downloadable content detected. Starting download...")
+        if (contentType != null && isDownloadableContent(contentType)) {
+            Log.d(TAG, "Downloadable content detected. Starting download...")
 
-                // Check if the response body is a file, and handle the download process
-                if (File::class.isInstance(response.body())) {
-                    val fileName = getFileNameFromUrl(url)
-                    FileDownloadService(downloadManager).downloadFile(url, fileName)
-                        .collect { downloadResult ->
-                            when (downloadResult) {
-                                is Result.Success -> {
-                                    try {
-                                        @Suppress("UNCHECKED_CAST")
-                                        emit(Result.Success(downloadResult.data as T))
-                                        listener?.onSuccess(downloadResult.data as T)
-                                    } catch (e: Exception) {
-                                        val errorMessage =
-                                            "Error casting File to expected type: ${e.message}"
-                                        Log.e(TAG, errorMessage, e)
-                                        emit(Result.Failure(errorMessage))
-                                        listener?.onFailure(errorMessage)
-                                    }
-                                }
-
-                                is Result.Failure -> {
-                                    emit(Result.Failure(downloadResult.message))
-                                    listener?.onFailure(downloadResult.message)
-                                }
-
-                                is Result.Loading -> {
-                                    emit(Result.Loading)
-                                    listener?.onLoading()
+            // Check if the response body is a file, and handle the download process
+            if (File::class.isInstance(response.body())) {
+                val fileName = getFileNameFromUrl(url)
+                FileDownloadService(downloadManager).downloadFile(url, fileName)
+                    .collect { downloadResult ->
+                        when (downloadResult) {
+                            is Result.Success -> {
+                                try {
+                                    @Suppress("UNCHECKED_CAST")
+                                    emit(Result.Success(downloadResult.data as T))
+                                    listener?.onSuccess(downloadResult.data as T)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    val errorMessage =
+                                        "Error casting File to expected type: ${e.message}"
+                                    Log.e(TAG, errorMessage, e)
+                                    emit(Result.Failure(errorMessage))
+                                    listener?.onFailure(errorMessage)
                                 }
                             }
+
+                            is Result.Failure -> {
+                                emit(Result.Failure(downloadResult.message))
+                                listener?.onFailure(downloadResult.message)
+                            }
+
+                            is Result.Loading -> {
+                                emit(Result.Loading)
+                                listener?.onLoading()
+                            }
                         }
-                } else {
-                    val errorMessage =
-                        "Error: Expected response type File but found ${response.body()?.javaClass?.name}"
-                    Log.e(TAG, errorMessage)
-                    emit(Result.Failure(errorMessage))
-                    listener?.onFailure(errorMessage)
-                }
+                    }
             } else {
-                // Handle normal response and save it to the cache
-                if (!response.isSuccessful) {
-                    val error = handleApiError(
-                        response.errorBody(), config.errorType, "HTTP ${response.code()}"
-                    )
-                    val errorMessage = error.message ?: "HTTP ${response.code()}"
-                    Log.e(TAG, "Request failed for URL: $url, $errorMessage")
-                    emit(Result.Failure(errorMessage, error))
-                    listener?.onFailure(errorMessage)
-                } else {
-                    Log.d(TAG, "Saving new response to cache for URL: $url")
-                    val responseString = Gson().toJson(response.body())
-                    cacheDatabase.cacheDao().insertCache(
-                        CacheEntity(url, responseString, System.currentTimeMillis())
-                    )
-                    emit(Result.Success(response.body()))
-                    listener?.onSuccess(response.body())
-                }
+                val errorMessage =
+                    "Error: Expected response type File but found ${response.body()?.javaClass?.name}"
+                Log.e(TAG, errorMessage)
+                emit(Result.Failure(errorMessage))
+                listener?.onFailure(errorMessage)
             }
-        } catch (e: Exception) {
-            val failureResult = handleException(e)
-            emit(failureResult)
-            listener?.onFailure(failureResult.message)
+        } else {
+            // Handle normal response and save it to the cache
+            if (!response.isSuccessful) {
+                val error = handleApiError(
+                    response.errorBody(), config.errorType, "HTTP ${response.code()}"
+                )
+                val errorMessage = error.message ?: "HTTP ${response.code()}"
+                Log.e(TAG, "Request failed for URL: $url, $errorMessage")
+                emit(Result.Failure(errorMessage, error))
+                listener?.onFailure(errorMessage)
+            } else {
+                Log.d(TAG, "Saving new response to cache for URL: $url")
+                val responseString = Gson().toJson(response.body())
+                cacheDatabase.cacheDao().insertCache(
+                    CacheEntity(url, responseString, System.currentTimeMillis())
+                )
+                emit(Result.Success(response.body()))
+                listener?.onSuccess(response.body())
+            }
         }
+    }.catch { e ->
+        if (e !is Exception) throw e
+        val failureResult = handleException(e)
+        emit(failureResult)
+        listener?.onFailure(failureResult.message)
     }
 
     /**
